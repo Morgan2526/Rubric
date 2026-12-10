@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Apollo Workforce · Application architecture</title>
+<style>html{font:17px/1.65 system-ui,sans-serif;background:#f5f6f9;color:#222a3c}body{max-width:880px;margin:36px auto;padding:0 22px 60px}header{border-bottom:1px solid #d6dbe3}header small{font:14px monospace;color:#5556a5}h1{font-size:2.6rem;line-height:1.1}h2{margin:34px 0 10px}h3{margin:22px 0 5px}table{width:100%;border-collapse:collapse;font-size:.94rem}td,th{border-bottom:1px solid #dce0e6;padding:9px 6px;text-align:left;vertical-align:top}code{font: .87em Consolas,monospace;background:#e9ecf2;padding:2px 4px;border-radius:3px}pre{overflow-x:auto;background:#20283e;color:#e0f0c2;padding:20px;border-radius:8px;font:14px/1.6 Consolas,monospace}a{color:#514eaf}@media(max-width:600px){body{padding:0 10px}table{font-size:.8rem}td,th{padding:5px}}</style></head>
+<body><header><small>Apollo Workforce</small><h1>Application architecture</h1></header><article>
+<h2>System boundary</h2>
+<p>Apollo runs on one computer under one operating-system account. The browser presents the workforce, a Python service coordinates missions, and Ollama loads model weights from the local disk. SQLite holds the work that should survive a restart. Opening the workspace requires the Python service. Inference also requires Ollama and an installed chat model.</p>
+<pre aria-label="Component diagram">Web browser                       Future Windows window
+     │                             (embedded WebView)
+     └──────────────┬───────────────────────┘
+                    │ same-origin HTTP on loopback
+            Python application service
+            ├── Agent configuration ────────┐
+            ├── Durable mission queue       │
+            │   └── Manager → specialists   │
+            │       → manager review        ├── SQLite
+            ├── File extraction and checks  │
+            └── Model inventory and pulls ──┘
+                        │
+                Local Ollama daemon
+                  ├── Local model weights
+                  └── Model registry during a requested pull</pre>
+<h2>From brief to final answer</h2>
+<ol>
+<li><strong>Accept the mission.</strong> The service stores the brief, selected target and a snapshot of the eligible reporting tree. A pinned specialist brings its supervisors into the mission. Automatic selection preserves the reporting tree. Missing model assignments can use an installed local fallback for the mission.</li>
+<li><strong>Plan.</strong> A worker atomically claims a ready mission. Two workers run by default. Each lead can see its team’s skills and delegate only to direct reports. The service validates the returned JSON, retries an invalid plan once and records a deterministic fallback when both attempts fail. In automatic mode, an intermediate lead may complete its own assignment.</li>
+<li><strong>Delegate.</strong> Work travels down the selected branch. Each specialist receives the brief, its supervisor’s assignment and earlier handoffs. An assigned reviewer runs after its siblings. Pinning a specialist directs each supervisor along the path to that agent.</li>
+<li><strong>Collect files.</strong> A filename heading followed by a fenced code block becomes a downloadable artifact. Valid relative paths preserve the project structure. Python source receives a syntax check in memory. Final-review files are also collected. Conflicts retain the first version and appear in the report. A valid syntax correction or targeted repair can replace a file. The timeline retains each submitted version.</li>
+<li><strong>Review.</strong> A specialist returns its result to its immediate supervisor. A lead reviews its direct reports’ work, incorporates the relevant evidence, and sends a team report up one level. The root manager delivers the final answer. Each call and file check remains visible in the mission timeline.</li>
+<li><strong>Verify reviewed code.</strong> The user can export a ZIP or run <code>verify_mission.py</code> from the terminal after inspecting the generated files. It materializes a temporary project, runs discovered Python unit tests and an optional entry point, and attaches the actual output to the mission. Each subprocess uses the current account’s permissions and a configurable timeout. The web service itself never launches generated programs.</li>
+</ol>
+<h2>Reporting lines</h2>
+<p>Every specialist has one supervisor. The overview displays all saved agents as a tree. Use the plus beside a supervisor to add a direct report, or change <strong>Reports to</strong> in an existing agent’s editor. Moving a lead moves its whole branch. When removing a lead, its direct reports move up to its supervisor.</p>
+<p>SQLite stores the supervisor’s stable agent ID in <code>agents.reports_to</code>. The root manager has a null parent. Each change validates the proposed parent and checks its ancestry inside a write transaction so simultaneous edits cannot introduce cycles. Existing workspaces start with all specialists reporting to Atlas. Historical missions use the structure saved at submission, including the original flat layout for missions from earlier versions.</p>
+<h2>Modules and ownership</h2>
+<p>Each agent has mission-scoped memory. Before a model call, the engine reconstructs up to five prior assignment and response pairs for that agent from the timeline. The adapter processes oversized inputs in chunks and records when it used summaries. Other agents receive the explicitly assembled handoff. A new mission starts with a fresh context.</p>
+<table><thead><tr><th>Module</th><th>Responsibility</th></tr></thead><tbody>
+<tr><td><code>web/</code></td><td>Build-free dashboard, roster editor, model library, mission forms and execution reports. Icons, pixel artwork and styles ship with the application. The UI polls local state every four seconds while visible.</td></tr>
+<tr><td><code>app.py</code></td><td>Binds the HTTP listener, opens a single workspace, routes JSON requests, serves allowlisted assets and streams generated ZIP bytes to the browser.</td></tr>
+<tr><td><code>workforce/engine.py</code></td><td>Validates agent configuration, snapshots missions, claims work, delegates, assembles handoffs, extracts files, checks syntax and handles download jobs.</td></tr>
+<tr><td><code>workforce/ollama.py</code></td><td>Owns model inventory, local metadata checks, structured generation and streamed download events. All requests target the configured loopback port.</td></tr>
+<tr><td><code>workforce/store.py</code></td><td>Initial schema, starter agents, transactions, read views and interruption recovery. SQLite write-ahead logging allows the dashboard to read progress while the worker writes results.</td></tr>
+<tr><td><code>verify_mission.py</code></td><td>Runs user-reviewed project files from a temporary directory and appends verification records independently of the running web service.</td></tr>
+</tbody></table>
+<h2>Persistent data</h2>
+<table><thead><tr><th>Table</th><th>What a row captures</th></tr></thead><tbody>
+<tr><td>agents</td><td>Stable ID, unique display name, role, instructions, agent kind, model tag, supervisor ID and creation time. Atlas is the root manager. Any specialist can supervise other agents.</td></tr>
+<tr><td>runs</td><td>Original brief, selected target, immutable JSON roster and reporting lines, execution status, creation and finish times, final answer and any error.</td></tr>
+<tr><td>steps</td><td>One model call tied to a run. The assignment, agent name, model, stage, status, output, generated token count and timestamps explain each handoff.</td></tr>
+<tr><td>artifacts</td><td>One file per mission and relative path, with UTF-8 contents and a syntax-check result. ZIP downloads are assembled from these records.</td></tr>
+<tr><td>checks</td><td>Actual entry-point or unit-test execution, status, captured output and time. Multiple verification attempts build a history.</td></tr>
+<tr><td>pulls</td><td>Model tag, job status, Ollama’s latest message and byte counts for the current layer. An active-tag index coalesces duplicate requests.</td></tr>
+</tbody></table>
+<p>The default location is <code>data/workforce.sqlite3</code>. SQLite holds generated text and application state. Ollama owns its model files independently. To back up a workspace, stop the service and copy the data directory. Point the launcher at the restored directory with <code>--data-dir</code>. Model weights must also be present on the destination machine.</p>
+<h2>Local API</h2>
+<table><thead><tr><th>Method and route</th><th>Contract</th></tr></thead><tbody>
+<tr><td><code>GET /api/workspace</code></td><td>Agent roster, mission summaries, runtime reachability, installed chat models and recent model pulls.</td></tr>
+<tr><td><code>POST /api/agents</code></td><td>Create from name, role, instructions, model tag and optional <code>reports_to</code> agent ID. Omitting the supervisor defaults to the root manager. Returns the new ID.</td></tr>
+<tr><td><code>PUT /api/agents/{id}</code><br><code>DELETE /api/agents/{id}</code></td><td>Update the agent and its supervisor, or remove the agent and reassign its direct reports to its supervisor. Omitting <code>reports_to</code> on update retains the current relationship.</td></tr>
+<tr><td><code>POST /api/missions</code></td><td>Accept a brief, optional agent ID or <code>auto</code>, named text sources, an output mode and required file paths. Returns HTTP 202 with the mission ID.</td></tr>
+<tr><td><code>GET /api/missions/{id}</code></td><td>Brief, roster snapshot, ordered steps, results, artifacts and verification records.</td></tr>
+<tr><td><code>POST /api/missions/{id}/cancel</code></td><td>Cancel a queued, waiting or running mission. The client closes the in-flight inference connection and discards unfinished work.</td></tr>
+<tr><td><code>GET /api/missions/{id}/files.zip</code></td><td>Download generated files using their relative paths.</td></tr>
+<tr><td><code>POST /api/sources</code></td><td>Import one user-supplied public HTTPS text page. The mission stores the source snapshot.</td></tr>
+<tr><td><code>POST /api/pulls</code></td><td>Accept a model tag. Streams Ollama progress in a background thread. The dashboard observes job state through the workspace endpoint.</td></tr>
+</tbody></table>
+<h2>Offline operation and model selection</h2>
+<p>Setup requires Python 3.10 or later, Ollama, and at least one local chat model. The application uses the Python standard library and browser APIs. It loads fonts from the operating system. Pulling a new tag usually requires internet access so Ollama can obtain weights. Chat, planning, review, history and ZIP export use local resources thereafter. Opening the workspace never triggers a pull.</p>
+<p>The adapter contacts <code>127.0.0.1:11434</code> by default, ignores proxy settings, rejects HTTP redirects and checks model metadata before sending a prompt. Explicit cloud tags, remote model metadata and models without local weight information are ineligible for inference. <code>--ollama-port</code> supports a daemon on another local port. To disable Ollama cloud features across all applications, see the <a href="https://docs.ollama.com/cloud" target="_blank" rel="noreferrer">Ollama cloud settings</a>.</p>
+<p>On the first launch the service prefers <code>qwen3:1.7b</code>. If another local chat model is available it can seed the team with the smallest installed alternative. If Ollama is unavailable at startup, the roster keeps the default tag until you assign an installed model or pull that tag. One model may serve multiple roles, reducing memory pressure.</p>
+<h2>Failure handling and limits</h2>
+<ul><li><strong>Mission lifecycle.</strong> A mission moves from queued to running, then completed or failed. Cancellation is available before completion. Queued work survives a service restart. An unfinished step is interrupted. The mission requeues and reuses completed steps from its saved tree. Missions waiting for Ollama retry automatically. The report’s Run again action starts a fresh mission using the current roster.</li>
+<li><strong>Model downloads.</strong> Ollama supplies transfer counts per layer. A success event plus a refreshed inventory confirms installation. Errors and interrupted streams retain a retryable record. Repeating a pull lets Ollama reuse cached layers.</li>
+<li><strong>Context and throughput.</strong> Two mission workers run by default. Independent leaf assignments can run concurrently. The adapter sizes its requested context to the call within the configured maximum (8,192 tokens by default). Very large briefs or source files can require summarization. Full step text remains in the report.</li>
+<li><strong>Access boundary.</strong> The service binds to loopback and checks Host and browser Origin. Mutations expect JSON. Reports display agent output as Markdown using a fixed set of elements. Operating-system account access controls the unencrypted workspace. This design targets a single user on a trusted computer.</li></ul>
+<h2>Agent skills and report presentation</h2>
+<p>The skill library seeds role-specific documents from <code>skills/</code> into <code>skills/&lt;id&gt;/SKILL.md</code> inside the workspace data directory. The Skills page lists the catalog from <code>GET /api/workspace</code>, reads full Markdown through <code>GET /api/skills/&lt;id&gt;</code>, creates skills with <code>POST /api/skills</code>, and saves edits with <code>PUT /api/skills/&lt;id&gt;</code>. Writes replace a complete file atomically. The editor supplies a revision to detect competing edits.</p>
+<p>Agent records hold an ordered list of skill IDs. Mission submission resolves those IDs into full documents and stores them in the crew snapshot. Delegation uses role and skill names to describe each branch. On agent calls, Ollama receives that agent’s saved instructions in the system message. A resumed run uses its original snapshot. Older reports retain their original crew records.</p>
+<p>Reports store the original response text. The browser tokenizes Markdown with a bundled copy of Marked, escapes model-provided HTML and renders headings, lists, tables and labeled code blocks. Highlighting, line wrapping and per-block copying run locally. Generated files keep their original contents.</p>
+<h2>Browser QA and repair</h2>
+<p>Each exported artifact records its author. For interactive web projects the reviewer freezes an acceptance plan and executes it in local Chromium via Playwright. The browser sees only the current project files through an in-memory origin. Checks drive the controls and compare observed results. A replay with the same brief can use the prior acceptance suite independently of the new implementation.</p>
+<p>Each test round records its results, project fingerprint and suite fingerprint in the mission database. Failed assertions and current source go to the agents that own the affected project files. The worker retests each revision, up to eight repairs. Completed rounds and model steps act as restart checkpoints. A passing verdict requires an executed browser round. The Python project verifier remains available separately.</p>
+<h2>Windows desktop phase</h2>
+<p>A Windows shell can reuse the same web assets, JSON endpoints, worker and SQLite database. A small launcher should start one bundled Python service bound to loopback, wait for readiness, then open an embedded WebView2 window on that address. The shell should own the service lifetime, surface startup failures, and stop accepting work before shutdown.</p>
+<p>For an installer, package Python and the application, choose a per-user data directory outside the installation folder, detect Ollama, and offer a deliberate model download. Keep Ollama’s weights outside the application bundle. Before shipping upgrades, add versioned database migrations and exercise backup, rollback, queued-work recovery and offline installation on a clean Windows account.</p>
+<p>The reference project’s future MCP tools, external research and retrieval are separate extensions. A future tool adapter can accept a typed request from the orchestrator and return evidence to a step. External access and executable tools would need explicit permissions in a desktop release.</p>
+<h2>Ollama protocol references</h2>
+<p>The model adapter uses the local HTTP endpoints documented by Ollama. <a href="https://docs.ollama.com/api/tags" target="_blank" rel="noreferrer">Installed models</a> · <a href="https://docs.ollama.com/api/chat" target="_blank" rel="noreferrer">Chat generation</a> · <a href="https://docs.ollama.com/api/pull" target="_blank" rel="noreferrer">Pull events</a></p>
+</article></body></html>

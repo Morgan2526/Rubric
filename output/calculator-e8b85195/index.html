@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Desk Calculator</title>
+<style>
+:root{color-scheme:light;font:16px/1.45 "Segoe UI",system-ui,sans-serif;color:#27342e;background:#eeeee8}
+*{box-sizing:border-box}
+body{min-height:100vh;min-height:100svh;margin:0;display:grid;place-items:center;padding:20px 12px;background:radial-gradient(ellipse at 48% 38%,#fafaf4 0%,#e9eae3 72%)}
+main{width:min(100%,356px);padding:20px;border:1px solid #a8ada2;border-radius:22px;background:linear-gradient(145deg,#e7e8df,#cdd0c6);box-shadow:inset 0 2px 0 #ffffffe0,0 5px 0 #a6aba1,0 12px 22px -7px #38483a55}
+header{display:flex;align-items:center;justify-content:space-between;margin-bottom:12px}
+h1{margin:0;font-size:20px;font-weight:650;letter-spacing:-.04em}header span{display:block;width:49px;height:13px;background:repeating-linear-gradient(90deg,#746554 0 10px,#514a41 10px 12px);border-radius:2px;border:1px solid #655d51}
+.lcd{margin-bottom:17px;min-height:108px;background:#c1ceae;border:3px solid #626b5e;box-shadow:inset 0 2px 5px #26352f4d;border-radius:10px;padding:11px 13px;text-align:right;display:flex;flex-direction:column;justify-content:space-between}
+#expression{min-height:1.3em;color:#42543d;font:13px/1.35 Consolas,monospace;overflow-wrap:anywhere}
+output{display:block;font:clamp(34px,8vw,46px)/1.1 Consolas,"Courier New",monospace;color:#223221;font-variant-numeric:tabular-nums;letter-spacing:-.055em}
+output.compact{font-size:clamp(24px,6vw,29px)}output.error{font:600 20px/1.3 "Segoe UI",sans-serif;letter-spacing:normal}
+.keys{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:9px}
+button{min-height:48px;padding:0;border:1px solid #a6aa9f;border-radius:9px;background:#fafaf3;color:#27362e;box-shadow:inset 0 1px 0 white,0 2px 0 #9ba194;font:600 22px/1 "Segoe UI",system-ui,sans-serif;cursor:pointer;touch-action:manipulation}
+button:hover{filter:brightness(.96)}button:active{transform:translateY(2px);box-shadow:none}button:focus-visible{outline:3px solid #204f8d;outline-offset:2px}
+.utility{background:#dde0d4;font-size:18px}.operator{background:#3d5148;color:#fff;border-color:#374a41;box-shadow:inset 0 1px 0 #627669,0 2px 0 #283b32}
+.operator.selected{background:#1b372a;outline:2px solid #5a7a60;outline-offset:1px}
+.equals{background:#f3a866;border-color:#bf7945;box-shadow:inset 0 1px 0 #ffcf9c,0 2px 0 #ac7348}.wide{grid-column:span 2}
+footer{text-align:center;margin-top:16px;font-size:12px;color:#414d44}kbd{font:11px Consolas,monospace;color:#28372e;padding:1px 3px}
+@media(max-width:350px){main{padding:16px}.keys{gap:7px}}
+</style>
+</head><body>
+<main aria-label="Desk calculator">
+<header><h1>Desk Calculator</h1><span aria-hidden="true"></span></header>
+<div class="lcd"><div id="expression"></div><output id="display" aria-label="Result" aria-live="polite">0</output></div>
+<div class="keys">
+  <button type="button" data-key="clear" aria-label="Clear all" class="utility">AC</button>
+  <button type="button" data-key="sign" aria-label="Change sign" class="utility">±</button>
+  <button type="button" data-key="back" aria-label="Delete last digit" class="utility">⌫</button>
+  <button type="button" data-key="/" aria-label="Divide" class="operator">÷</button>
+  <button type="button" data-key="7">7</button>
+  <button type="button" data-key="8">8</button>
+  <button type="button" data-key="9">9</button>
+  <button type="button" data-key="*" aria-label="Multiply" class="operator">×</button>
+  <button type="button" data-key="4">4</button>
+  <button type="button" data-key="5">5</button>
+  <button type="button" data-key="6">6</button>
+  <button type="button" data-key="-" aria-label="Subtract" class="operator">−</button>
+  <button type="button" data-key="1">1</button>
+  <button type="button" data-key="2">2</button>
+  <button type="button" data-key="3">3</button>
+  <button type="button" data-key="+" aria-label="Add" class="operator">+</button>
+  <button type="button" data-key="0" class="wide">0</button>
+  <button type="button" data-key="." aria-label="Decimal point">.</button>
+  <button type="button" data-key="=" aria-label="Equals" class="equals">=</button>
+</div><footer><kbd>Enter</kbd> equals &nbsp;·&nbsp; <kbd>Esc</kbd> clears &nbsp;·&nbsp; <kbd>F9</kbd> changes sign</footer>
+</main><script>
+"use strict";
+const screen = document.querySelector("#display");
+const expression = document.querySelector("#expression");
+const digits = 12;
+const symbols = {"+":"+", "-":"−", "*":"×", "/":"÷"};
+let entry, previous, pending, repeat, phase, caption;
+
+function reset() {
+  entry="0"; previous=null; pending=null; repeat=null; phase="input"; caption="";
+}
+function render() {
+  screen.value=entry;
+  screen.classList.toggle("compact",entry.length>9);
+  screen.classList.toggle("error",phase==="error");
+  expression.textContent=caption;
+  document.querySelectorAll(".operator").forEach(button=>{
+    button.classList.toggle("selected",button.dataset.key===pending && phase==="waiting");
+  });
+}
+// Keep decimal coefficients as integers. Round results once, to the display precision.
+function decimal(text) {
+  const [mantissa, exponent="0"]=text.toLowerCase().split("e");
+  const fraction=(mantissa.split(".")[1] || "").length;
+  return {coefficient:BigInt(mantissa.replace(".","")), power:Number(exponent)-fraction};
+}
+function formatDecimal(coefficient,power) {
+  if(coefficient===0n)return "0";
+  const sign=coefficient<0n?"-":"";
+  let n=coefficient<0n?-coefficient:coefficient;
+  const excess=n.toString().length-digits;
+  if(excess>0){
+    const unit=10n**BigInt(excess);
+    n=(n+unit/2n)/unit;
+    power+=excess;
+  }
+  while(n%10n===0n){n/=10n;power++;}
+  const text=n.toString(), order=text.length-1+power;
+  if(Math.abs(order)>300)throw Error("Out of range");
+  if(order>=digits || order< -6){
+    return sign+text[0]+(text.length>1?"."+text.slice(1):"")+"e"+String(order);
+  }
+  const point=order+1;
+  if(point<=0)return sign+"0."+"0".repeat(-point)+text;
+  if(point>=text.length)return sign+text+"0".repeat(point-text.length);
+  return sign+text.slice(0,point)+"."+text.slice(point);
+}
+function calculate(left,op,right) {
+  const a=decimal(left), b=decimal(right);
+  if(op==="*")return formatDecimal(a.coefficient*b.coefficient,a.power+b.power);
+  if(op==="/"){
+    if(b.coefficient===0n)throw Error("Cannot divide by zero");
+    const guard=digits+2+String(b.coefficient).replace("-","").length-String(a.coefficient).replace("-","").length;
+    return formatDecimal(a.coefficient*10n**BigInt(guard)/b.coefficient,a.power-b.power-guard);
+  }
+  const power=Math.min(a.power,b.power);
+  const x=a.coefficient*10n**BigInt(a.power-power);
+  const y=b.coefficient*10n**BigInt(b.power-power);
+  return formatDecimal(op==="+"?x+y:x-y,power);
+}
+function input(key) {
+  if(phase==="result" || phase==="error")reset();
+  if(phase==="waiting"){entry="0";phase="input";}
+  if(key==="."){
+    if(!entry.includes("."))entry+=".";
+  }else if(entry==="0" || entry==="-0"){
+    entry=(entry.startsWith("-")?"-":"")+key;
+  }else if(entry.replace(/\D/g,"").length<digits){
+    entry+=key;
+  }
+}
+function changeSign() {
+  if(phase==="error")reset();
+  if(phase==="waiting"){entry="0";phase="input";}
+  if(phase==="result"){repeat=null;caption="";}
+  entry=entry.startsWith("-")?entry.slice(1):"-"+entry;
+}
+function operator(key) {
+  if(phase==="error")return;
+  if(pending && phase!=="waiting")entry=calculate(previous,pending,entry);
+  previous=entry;pending=key;repeat=null;phase="waiting";
+  caption=entry+" "+symbols[key];
+}
+function equals() {
+  if(phase==="error")return;
+  const op=pending ?? repeat?.op;
+  if(op){
+    const left=pending?previous:entry, right=pending?entry:repeat.right;
+    entry=calculate(left,op,right);
+    caption=`${left} ${symbols[op]} ${right} =`;
+    repeat={op,right};
+  }
+  previous=null;pending=null;phase="result";
+}
+function press(key) {
+  try{
+    if(key==="clear")reset();
+    else if(/^[0-9.]$/.test(key))input(key);
+    else if(Object.hasOwn(symbols,key))operator(key);
+    else if(key==="=")equals();
+    else if(key==="sign")changeSign();
+    else if(key==="back"){
+      if(phase==="result" || phase==="error")reset();
+      else if(phase==="input")entry=entry.slice(0,-1).replace(/^-$/,"") || "0";
+    }
+  }catch(error){
+    reset();entry=error.message;caption="Enter a number to start again";phase="error";
+  }
+  render();
+}
+document.querySelector(".keys").addEventListener("click",event=>{
+  const button=event.target.closest("button");
+  if(button)press(button.dataset.key);
+});
+const shortcuts={Enter:"=",Escape:"clear",Delete:"clear",Backspace:"back",c:"clear",C:"clear",F9:"sign"};
+let tabNavigation=false;
+document.addEventListener("pointerdown",()=>{tabNavigation=false;});
+document.addEventListener("keydown",event=>{
+  if(event.altKey || event.ctrlKey || event.metaKey)return;
+  if(event.key==="Tab"){tabNavigation=true;return;}
+  if(event.key==="Enter" && tabNavigation && event.target instanceof HTMLButtonElement)return;
+  const key=shortcuts[event.key] ?? event.key;
+  if(!/^[0-9.+*/=-]$/.test(key) && !["clear","back","sign"].includes(key))return;
+  tabNavigation=false;
+  event.preventDefault();
+  press(key);
+});
+reset();
+render();
+</script></body></html>
