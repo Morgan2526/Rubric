@@ -1,4 +1,4 @@
-# Robric · Local AI Workforce
+# Rubric · Local AI Workforce
 
 Rubric turns a brief into a local team mission. Atlas delegates to specialists, each specialist works with the earlier findings, and Atlas reviews the result. Add agents, assign different Ollama models and inspect the complete execution timeline in the browser.
 
